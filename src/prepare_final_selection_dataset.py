@@ -6,19 +6,24 @@ import csv
 import json
 import re
 from collections import defaultdict
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from openpyxl import load_workbook
+from .retrieval import in_date_range
 
+DELTA_START = date(2026, 7, 15)
+DELTA_END = date(2026, 12, 31)
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT_DIR = ROOT / "output"
+OUTPUT_DIR = ROOT / "output_2026_12_delta"
 FINAL_DIR = OUTPUT_DIR / "final_selection"
-DOWNLOADS = Path("C:/Users/14621/Downloads")
+DOWNLOADS = Path("C:/Users/Lenovo/Downloads")
 
-DEV_WORKBOOK = OUTPUT_DIR / "DEV_retrieval_2026-07.xlsx"
+DEV_WORKBOOK = OUTPUT_DIR / "DEV_retrieval_2026-07-15_to_2026-12-31.xlsx"
 SINGLE_TAG_DIR = OUTPUT_DIR / "single_tag"
+MANIFEST_CSV = OUTPUT_DIR / "audit" / "article_manifest.csv"
 
 PAYLOAD_JSON = FINAL_DIR / "final_selection_dataset_payload.json"
 ALL_RECORDS_CSV = FINAL_DIR / "all_records_before_dedup.csv"
@@ -162,6 +167,9 @@ def read_dev_tag_records(records: list[dict[str, object]], source_notes: dict[tu
             url = row.get("URL") or row.get("url") or ""
             if not normalise_url(url):
                 continue
+            pub = row.get("Published") or row.get("published_at") or ""
+            if not in_date_range({"published_at": pub}, DELTA_START, DELTA_END):
+                continue
             records.append(
                 make_record(
                     platform,
@@ -176,11 +184,25 @@ def read_dev_tag_records(records: list[dict[str, object]], source_notes: dict[tu
                 )
             )
 
+def load_manifest_dates(manifest_csv: Path) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    if not manifest_csv.exists():
+        return mapping
+    for row in read_csv_rows(manifest_csv):
+        pub = row.get("published_at") or ""
+        for key in ("dev_url", "canonical_url"):
+            norm = normalise_url(row.get(key) or "")
+            if norm and pub:
+                mapping[norm] = pub
+    return mapping
 
 def read_dev_keyword_records(
     records: list[dict[str, object]],
     source_notes: dict[tuple[str, str, str], dict[str, object]],
 ):
+    if not DEV_WORKBOOK.exists():
+        return
+    url_dates = load_manifest_dates(MANIFEST_CSV)
     workbook = load_workbook(DEV_WORKBOOK, read_only=True, data_only=True)
     for platform, source_type, search_string, sheet_name in DEV_KEYWORD_SHEETS:
         source_key = (platform, source_type, search_string)
@@ -192,7 +214,11 @@ def read_dev_keyword_records(
         }
         for row_index, row in enumerate(worksheet.iter_rows(min_row=2, max_col=3, values_only=True), start=2):
             platform_value, title, url = row
+            norm_url = normalise_url(url)
             if not normalise_url(url):
+                continue
+            pub = url_dates.get(norm_url, "")
+            if not in_date_range({"published_at": pub}, DELTA_START, DELTA_END):
                 continue
             records.append(
                 make_record(

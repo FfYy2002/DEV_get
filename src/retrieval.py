@@ -6,6 +6,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal
+from datetime import date, datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
@@ -20,6 +21,9 @@ TAG_PER_PAGE = 100
 SEARCH_PER_PAGE = 30
 SEARCH_FALLBACK_PER_PAGE = 30
 
+# 正式采集：不设置分页数量上限，直到 API 返回没有更多结果
+MAX_TAG_PAGES = None
+MAX_SEARCH_PAGES = None
 
 @dataclass(frozen=True)
 class RetrievalTask:
@@ -169,17 +173,32 @@ def worksheet_lookup_names(sheet_name: str) -> tuple[str, ...]:
     return (sheet_name, legacy_name) if legacy_name else (sheet_name,)
 
 
-def run_retrieval(client: ForemClient, text_search_mode: TextSearchMode = "api_results") -> RetrievalResult:
+def run_retrieval(
+        client: ForemClient,
+        text_search_mode: TextSearchMode = "api_results",
+        published_after: date | None = None,
+        published_before: date | None = None,
+        exclude_article_ids: set[int] | None = None,
+) -> RetrievalResult:
     sheets: dict[str, list[ArticleRecord]] = {}
     full_cache: dict[int, dict[str, Any]] = {}
     tag_cache: dict[str, list[dict[str, Any]]] = {}
     failures: list[ArticleFailure] = []
+    excluded = exclude_article_ids or set()
 
     for task in TASKS:
         LOGGER.info("Starting retrieval task %s", task.sheet_name)
         if task.kind == "tag_intersection":
             assert task.tags is not None
-            articles = _run_tag_intersection(client, task.tags, failures, tag_cache)
+            articles = _run_tag_intersection(
+                client,
+                task.tags,
+                failures,
+                tag_cache,
+                published_after=published_after,
+                published_before=published_before,
+                exclude_article_ids=excluded,
+            )
             records = _records_from_articles(articles)
             sheets[task.sheet_name] = dedupe_records(records)
         else:
@@ -191,30 +210,47 @@ def run_retrieval(client: ForemClient, text_search_mode: TextSearchMode = "api_r
                 full_cache,
                 failures,
                 text_search_mode,
+                published_after=published_after,
+                published_before=published_before,
+                exclude_article_ids=excluded,
             )
             sheets[task.sheet_name] = dedupe_records(records)
 
-    _fetch_full_articles_for_sheet_rows(client, sheets, full_cache, failures)
-    full_articles = {
-        article_id: full_cache[article_id]
-        for article_id in _sheet_article_ids(sheets)
-        if article_id in full_cache
-    }
-    return RetrievalResult(sheets=sheets, full_articles=full_articles, failures=failures)
+    _fetch_full_articles_for_sheet_rows(
+        client,
+        sheets,
+        full_cache,
+        failures,
+    )
 
+    return RetrievalResult(
+        sheets=sheets,
+        full_articles=full_cache,
+        failures=failures,
+    )
 
 def _run_tag_intersection(
-    client: ForemClient,
-    tags: tuple[str, str],
-    failures: list[ArticleFailure],
-    tag_cache: dict[str, list[dict[str, Any]]],
+        client: ForemClient,
+        tags: tuple[str, str],
+        failures: list[ArticleFailure],
+        tag_cache: dict[str, list[dict[str, Any]]],
+        published_after: date | None = None,
+        published_before: date | None = None,
+        exclude_article_ids: set[int] | None = None,
 ) -> list[dict[str, Any]]:
     left_tag, right_tag = (tag.lower() for tag in tags)
     left_articles = _get_cached_tag_articles(client, left_tag, failures, tag_cache)
     right_articles = _get_cached_tag_articles(client, right_tag, failures, tag_cache)
+    excluded = exclude_article_ids or set()
 
     right_ids = {article.get("id") for article in right_articles if article.get("id") is not None}
-    intersection = [article for article in left_articles if article.get("id") in right_ids]
+    intersection = [
+        article
+        for article in left_articles
+        if article.get("id") in right_ids
+           and coerce_article_id(article) not in excluded
+           and in_date_range(article, published_after, published_before)
+    ]
     LOGGER.info(
         "Tag intersection %s AND %s produced %s rows",
         left_tag,
@@ -244,6 +280,13 @@ def _fetch_all_tag_articles(
     articles: list[dict[str, Any]] = []
     page = 1
     while True:
+        if MAX_TAG_PAGES is not None and page > MAX_TAG_PAGES:
+            LOGGER.warning(
+                "Test page limit reached for tag=%s; stopping pagination",
+                tag,
+            )
+            break
+
         try:
             page_articles = client.list_articles_by_tag(tag, page=page, per_page=per_page)
         except ForemAPIError as exc:
@@ -258,19 +301,41 @@ def _fetch_all_tag_articles(
     return articles
 
 
+
 def _run_text_search(
-    client: ForemClient,
-    query: str,
-    exact_match: str,
-    full_articles: dict[int, dict[str, Any]],
-    failures: list[ArticleFailure],
-    text_search_mode: TextSearchMode,
+        client: ForemClient,
+        query: str,
+        exact_match: str,
+        full_articles: dict[int, dict[str, Any]],
+        failures: list[ArticleFailure],
+        text_search_mode: TextSearchMode,
+        published_after: date | None = None,
+        published_before: date | None = None,
+        exclude_article_ids: set[int] | None = None,
 ) -> list[ArticleRecord]:
     records: list[ArticleRecord] = []
     seen_candidates: set[str] = set()
+    excluded = exclude_article_ids or set()
+    date_samples = 0
 
-    for _page, _per_page, articles in iter_search_article_pages(client, query, failures, "search"):
+    for _page, _per_page, articles in iter_search_article_pages(
+            client, query, failures, "search"
+    ):
         for article in articles:
+            # 临时诊断：查看 API 实际返回的发布时间格式
+            if date_samples < 5:
+                LOGGER.info(
+                    "DATE DEBUG query=%r id=%s published_at=%r "
+                    "published_timestamp=%r readable_publish_date=%r parsed_date=%r",
+                    query,
+                    article.get("id"),
+                    article.get("published_at"),
+                    article.get("published_timestamp"),
+                    article.get("readable_publish_date"),
+                    parse_published_date(article),
+                )
+                date_samples += 1
+
             key = article_identity_key(article)
             if not key or key in seen_candidates:
                 continue
@@ -288,13 +353,22 @@ def _run_text_search(
                 )
                 continue
 
+            if article_id in excluded:
+                continue
+
+            if not in_date_range(article, published_after, published_before):
+                continue
+
             if text_search_mode == "api_results":
                 records.append(record_from_article(article))
                 continue
 
-            full_article = _get_full_article(client, article_id, full_articles, failures, f"search:{query}")
+            full_article = _get_full_article(
+                client, article_id, full_articles, failures, f"search:{query}"
+            )
             if full_article is None:
                 continue
+
             if local_exact_match(full_article, exact_match):
                 records.append(record_from_article(full_article))
 
@@ -311,6 +385,7 @@ def iter_search_article_pages(
     per_page = SEARCH_PER_PAGE
     next_offset = 0
     using_fallback_page_size = False
+    pages_fetched = 0
 
     while True:
         try:
@@ -346,7 +421,17 @@ def iter_search_article_pages(
         if not articles:
             break
 
+        pages_fetched += 1
+
         yield page, per_page, articles
+
+        if MAX_SEARCH_PAGES is not None and pages_fetched >= MAX_SEARCH_PAGES:
+            LOGGER.warning(
+                "Test page limit reached for query=%r; stopping pagination",
+                query,
+            )
+            break
+
         next_offset = max(next_offset, ((page - 1) * per_page) + len(articles))
         page += 1
 
@@ -518,3 +603,41 @@ def html_to_text(html: str) -> str:
         return ""
     soup = BeautifulSoup(html, "html.parser")
     return soup.get_text(separator=" ", strip=True)
+
+def parse_published_date(article: dict[str, Any]) -> date | None:
+    raw = (
+            article.get("published_at")
+            or article.get("published_timestamp")
+            or article.get("readable_publish_date")
+    )
+    if not raw:
+        return None
+    text = str(raw).strip()
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).date()
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d", "%b %d, %Y", "%b %d"):
+        try:
+            dt = datetime.strptime(text, fmt)
+            return dt.replace(year=2026).date() if fmt == "%b %d" else dt.date()
+        except ValueError:
+            continue
+    return None
+
+
+def in_date_range(
+        article: dict[str, Any],
+        published_after: date | None,
+        published_before: date | None,
+        *,
+        keep_unknown_date: bool = False,
+) -> bool:
+    pub_date = parse_published_date(article)
+    if pub_date is None:
+        return keep_unknown_date
+    if published_after is not None and pub_date < published_after:
+        return False
+    if published_before is not None and pub_date > published_before:
+        return False
+    return True
