@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from .article_export import ArticleExportResult, export_articles
@@ -14,10 +14,22 @@ from .excel_export import export_excel
 from .retrieval import WORKSHEET_NAMES, ArticleFailure, run_retrieval
 from .validation import ValidationError, validate_outputs
 
-OUTPUT_DIR = Path("output")
-EXCEL_PATH = OUTPUT_DIR / "DEV_retrieval_2026-07.xlsx"
+DELTA_START = date(2026, 7, 15)
+DELTA_END = date(2026, 12, 31)
+
+OUTPUT_DIR = Path("output_2026_12_delta")
+EXCEL_PATH = OUTPUT_DIR / "DEV_retrieval_2026-07-15_to_2026-12-31.xlsx"
 LOG_PATH = OUTPUT_DIR / "dev_retrieval.log"
 
+def load_existing_article_ids(raw_dir: Path) -> set[int]:
+    if not raw_dir.exists():
+        return set()
+    ids: set[int] = set()
+    for path in raw_dir.glob("article_*.json"):
+        stem_id = path.stem.removeprefix("article_")
+        if stem_id.isdigit():
+            ids.add(int(stem_id))
+    return ids
 
 def main() -> int:
     if sys.version_info < (3, 11):
@@ -29,7 +41,12 @@ def main() -> int:
 
     started_at = datetime.now(timezone.utc).isoformat()
     client = ForemClient()
-    retrieval_result = run_retrieval(client, text_search_mode="api_results")
+    retrieval_result = run_retrieval(
+        client,
+        text_search_mode="api_results",
+        published_after=DELTA_START,
+        published_before=DELTA_END,
+    )
     excel_path = export_excel(retrieval_result.sheets, EXCEL_PATH)
     export_result = export_articles(retrieval_result.full_articles, OUTPUT_DIR)
     all_failures = retrieval_result.failures + export_result.failures

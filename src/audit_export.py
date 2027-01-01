@@ -41,7 +41,7 @@ def export_audit_package(
         "query_results": audit_dir / "query_results.csv",
         "article_manifest": audit_dir / "article_manifest.csv",
         "run_manifest": audit_dir / "run_manifest.json",
-        "collection_protocol": output_dir / "collection_protocol_2026-07.md",
+        "collection_protocol": output_dir / "collection_protocol_2026-07-15_to_2026-12-31.md",
     }
 
     write_api_requests(paths["api_requests"], request_log or [])
@@ -210,8 +210,8 @@ def write_run_manifest(
         "started_at_utc": started_at,
         "finished_at_utc": finished_at,
         "collection_window": {
-            "planned_start": "2026-07-13",
-            "planned_end": "2026-07-20",
+            "planned_start": "2026-07-15",
+            "planned_end": "2026-12-31",
             "current_run_date": datetime.now(SHANGHAI_TZ).date().isoformat(),
             "timezone": "Asia/Shanghai",
         },
@@ -241,7 +241,7 @@ def write_run_manifest(
         "failures": [asdict(failure) for failure in failures],
         "outputs": {
             "root": str(output_dir),
-            "excel": str(output_dir / "DEV_retrieval_2026-07.xlsx"),
+            "excel": str(output_dir / "DEV_retrieval_2026-07-15_to_2026-12-31.xlsx"),
             "raw_dir": str(output_dir / "raw"),
             "pdf_dir": str(output_dir / "pdf"),
             "audit_dir": str(output_dir / AUDIT_DIRNAME),
@@ -257,7 +257,7 @@ def write_collection_protocol(path: Path) -> None:
     )
     text = """# Collection Protocol: DEV Community Grey Literature Retrieval
 
-Version: 2026-07
+Version: 2026-07-15_to_2026-12-31
 
 ## Objective
 
@@ -339,11 +339,11 @@ For every unique article retained in the 12 worksheets, the complete single-arti
 
 The collector writes:
 
-- `output/audit/api_requests.csv`
-- `output/audit/query_results.csv`
-- `output/audit/article_manifest.csv`
-- `output/audit/run_manifest.json`
-- `output/collection_protocol_2026-07.md`
+- `output_2026_12_delta/audit/api_requests.csv`
+- `output_2026_12_delta/audit/query_results.csv`
+- `output_2026_12_delta/audit/article_manifest.csv`
+- `output_2026_12_delta/audit/run_manifest.json`
+- `output_2026_12_delta/collection_protocol_2026-07-15_to_2026-12-31.md`
 
 These files record API calls, page counts, article membership across retrieval tasks, hashes of raw JSON/PDF files, failure records, and runtime metadata.
 """

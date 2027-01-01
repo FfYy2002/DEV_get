@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .dev_api import ForemAPIError, ForemClient
 from .retrieval import TAG_PER_PAGE
 
+DELTA_START = date(2026, 7, 15)
+DELTA_END = date(2026, 12, 31)
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT_DIR = ROOT / "output"
+OUTPUT_DIR = ROOT / "output_2026_12_delta"
 AUDIT_DIR = OUTPUT_DIR / "audit"
 SINGLE_TAG_DIR = OUTPUT_DIR / "single_tag"
-DOWNLOADS = Path("C:/Users/14621/Downloads")
-TAG_FOLDER_REPORT = OUTPUT_DIR / "single_tag_tag_folder_comparison_2026-07-18.md"
+DOWNLOADS = Path("C:/Users/Lenovo/Downloads")
+TAG_FOLDER_REPORT = OUTPUT_DIR / "single_tag_tag_folder_comparison_2026-12-31.md"
 TAG_FOLDER_COMPARISON_CSV = AUDIT_DIR / "single_tag_tag_folder_comparison.csv"
 TAG_FOLDER_INTERSECTIONS_CSV = AUDIT_DIR / "single_tag_tag_folder_intersections.csv"
 TAG_FOLDER_DIFFERENCES_CSV = AUDIT_DIR / "single_tag_tag_folder_url_differences.csv"
@@ -104,12 +107,17 @@ def main() -> int:
     write_csv(TAG_FOLDER_COMPARISON_CSV, tag_folder_rows)
     write_csv(TAG_FOLDER_INTERSECTIONS_CSV, tag_folder_intersection_rows)
     write_csv(TAG_FOLDER_DIFFERENCES_CSV, tag_folder_difference_rows)
-    write_report(OUTPUT_DIR / "single_tag_comparison_2026-07-18.md", comparison_rows, intersection_rows, our_counts)
+    write_report(OUTPUT_DIR / "single_tag_comparison_2026-12-31.md", comparison_rows, intersection_rows, our_counts)
     write_tag_folder_report(TAG_FOLDER_REPORT, tag_folder_rows, tag_folder_intersection_rows)
     return 0
 
 
-def fetch_tag_articles(client: ForemClient, tag: str) -> list[dict]:
+def fetch_tag_articles(
+        client: ForemClient,
+        tag: str,
+        published_after: date = DELTA_START,
+        published_before: date = DELTA_END,
+) -> list[dict]:
     articles: list[dict] = []
     page = 1
     while True:
@@ -119,7 +127,11 @@ def fetch_tag_articles(client: ForemClient, tag: str) -> list[dict]:
             raise RuntimeError(f"Failed to fetch tag={tag!r} page={page}: {exc}") from exc
         if not page_articles:
             break
-        articles.extend(page_articles)
+        articles.extend(
+            article
+            for article in page_articles
+            if in_date_range(article, published_after, published_before)
+        )
         page += 1
     return articles
 
